@@ -1,0 +1,10 @@
+{
+  "name": "music1",
+  "compatibility_date": "2026-12-01",
+  "main": "worker.js",
+  "build": { "command": "node build.js" },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "not_found_handling": "404-page" },
+  "d1_databases": [{ "binding": "DB", "database_name": "music", "database_id": "8a1dae7a-d2b9-4617-a5b4-48460076afbf" }],
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}

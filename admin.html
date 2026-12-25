@@ -1,0 +1,267 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Website admin | Julian Chua</title><link rel="icon" href="/icon-192.png">
+<style>
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#ffffff;color:#111111}
+header{position:sticky;top:0;background:#111111;color:#fff;padding:.7rem 1rem;display:flex;gap:.8rem;align-items:center;flex-wrap:wrap;z-index:5}header b{margin-right:auto}
+main{max-width:860px;margin:1.5rem auto;padding:0 1rem 4rem}
+input,textarea,select{width:100%;box-sizing:border-box;padding:.6rem;border:1px solid #d8c4a6;border-radius:8px;font:inherit;background:#fff}textarea{min-height:90px;resize:vertical}input[type=checkbox]{width:20px;height:20px;vertical-align:middle;margin-right:.4rem}
+label{display:block;font-weight:600;margin:.8rem 0}small{display:block;font-weight:400;color:#6e5f57}
+button{padding:.55rem 1rem;border:0;border-radius:8px;background:#111111;color:#fff;font:600 .95rem system-ui;cursor:pointer}button.sec{background:#e9e7e0;color:#111111}button.del{background:#b31b1b}button:disabled{opacity:.5}
+nav{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:1rem}nav button{background:#e9e7e0;color:#111111}nav button.on{background:#111111;color:#fff}
+details,.box{background:#fff;border:1px solid #dedbd2;border-radius:12px;padding:.8rem 1rem;margin:.7rem 0}summary{cursor:pointer;font-weight:700}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}.checks label{display:inline-block;margin:.2rem 1rem .2rem 0;font-weight:400}img.pv{max-width:160px;border-radius:8px;display:block;margin:.4rem 0}
+#msg{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:#111111;color:#fff;padding:.8rem 1.2rem;border-radius:10px;max-width:90%}#msg:empty{display:none}
+</style></head><body>
+<header><b>Website admin</b><span id="dirty"></span><button id="publish" hidden>Publish changes</button><button id="logout" class="sec" hidden>Sign out</button></header>
+<main id="app"></main><div id="msg" role="status"></div><script>// Edits content.json in your GitHub repository. Cloudflare then rebuilds the site.
+const app = document.querySelector('#app');
+let data, sha, tab = 'Songs', dirty = false, timer;
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; };
+const say = (t, keep) => { const m = document.querySelector('#msg'); m.textContent = t; clearTimeout(timer); if (!keep) timer = setTimeout(() => m.textContent = '', 6000); };
+const changed = () => { dirty = true; document.querySelector('#dirty').textContent = 'Unpublished changes'; };
+onbeforeunload = e => { if (dirty) e.preventDefault(); };
+
+const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
+const api = async (path, body, method) => {
+  const r = await fetch('/api/admin/' + path, { method: method || (body ? 'POST' : 'GET'), credentials: 'same-origin', headers: { 'x-requested-with': 'admin', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const err = new Error(j.error || 'Something went wrong. Please try again.'); err.status = r.status; throw err; }
+  return j;
+};
+async function gh(path, opts = {}) {
+  const q = opts.method ? '' : '?t=' + Date.now();
+  const r = await fetch('/api/admin/gh/' + path + q.replace('?t=', '?t='), { method: opts.method || 'GET', credentials: 'same-origin', headers: { 'x-requested-with': 'admin', 'content-type': 'application/json' }, body: opts.body });
+  if (!r.ok) {
+    if (r.status === 401 && (await r.clone().json().catch(() => ({}))).error === 'Please sign in.') { login(); throw new Error('Your session ended. Please sign in again.'); }
+    throw new Error(r.status === 401 ? 'GitHub did not accept the saved token. Open Account to reconnect.' : r.status === 404 ? 'File not found in the repository. Open Account to check the connection.' : r.status === 409 ? 'The content changed elsewhere. Sign out, sign in again and retry.' : 'Could not reach GitHub (' + r.status + '). Please try again.');
+  }
+  return r.json();
+}
+async function load() {
+  const f = await gh('content.json');
+  sha = f.sha;
+  data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, '')), c => c.charCodeAt(0))));
+}
+async function publish() {
+  const btn = document.querySelector('#publish'); btn.disabled = true; say('Publishing…', true);
+  try {
+    const r = await gh('content.json', { method: 'PUT', body: JSON.stringify({ message: 'Update website content', sha, content: b64(new TextEncoder().encode(JSON.stringify(data, null, 1))) }) });
+    sha = r.content.sha; dirty = false; document.querySelector('#dirty').textContent = '';
+    say('Published. The website updates in about 1–2 minutes.');
+  } catch (e) { say(e.message); }
+  btn.disabled = false;
+}
+
+async function upload(file, isImage) {
+  let blob = file, ext = file.name.split('.').pop().toLowerCase();
+  if (isImage) { // shrink photos so pages stay fast
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const cv = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    blob = await new Promise(res => cv.toBlob(res, 'image/webp', .84)); ext = blob.type === 'image/webp' ? 'webp' : 'png';
+  } else {
+    if (!['mp3', 'm4a'].includes(ext)) throw new Error('Please choose an MP3 or M4A file.');
+    if (file.size > 20e6) throw new Error('Audio must be under 20 MB.');
+  }
+  const name = `upload-${Date.now()}.${ext}`;
+  await gh(name, { method: 'PUT', body: JSON.stringify({ message: 'Upload ' + name, content: b64(new Uint8Array(await blob.arrayBuffer())) }) });
+  return name;
+}
+
+// Form builders
+function field(obj, key, label, type = 'text', help, options) {
+  const wrap = el('label', {}, label, help ? el('small', {}, help) : null);
+  if (type === 'bool') {
+    const i = el('input', { type: 'checkbox', checked: !!obj[key], onchange: () => { obj[key] = i.checked; changed(); } });
+    return el('label', {}, i, label, help ? el('small', {}, help) : null);
+  }
+  if (type === 'multi') {
+    const box = el('fieldset', { className: 'checks' }, el('legend', {}, label));
+    options.forEach(o => { const i = el('input', { type: 'checkbox', checked: (obj[key] || []).includes(o), onchange: () => { obj[key] = options.filter(x => x === o ? i.checked : (obj[key] || []).includes(x)); changed(); } }); box.append(el('label', {}, i, o)); });
+    return box;
+  }
+  if (type === 'image' || type === 'audio') {
+    const show = () => {
+      wrap.querySelectorAll('.pv,.row').forEach(n => n.remove());
+      if (obj[key]) wrap.append(el('div', { className: 'row pv' }, el('span', {}, 'Current file: ' + obj[key]), el('button', { type: 'button', className: 'sec', onclick: () => { obj[key] = ''; changed(); show(); } }, 'Remove')));
+    };
+    const i = el('input', { type: 'file', accept: type === 'image' ? 'image/*' : '.mp3,.m4a', onchange: async () => {
+      if (!i.files[0]) return; say('Uploading…', true);
+      try { obj[key] = await upload(i.files[0], type === 'image'); changed(); show(); say('Uploaded. Press "Publish changes" to show it on the site.'); } catch (e) { say(e.message); }
+    } });
+    wrap.append(i); show(); return wrap;
+  }
+  if (type === 'select') {
+    const s = el('select', { onchange: () => { obj[key] = s.value; changed(); } }, ...['', ...options].map(o => el('option', { value: o, textContent: o || 'Choose…' })));
+    s.value = obj[key] || ''; wrap.append(s); return wrap;
+  }
+  if (type === 'lines') { // list of category names
+    const t = el('textarea', { value: (obj[key] || []).join('\n'), oninput: () => { obj[key] = t.value.split('\n').map(x => x.trim()).filter(Boolean); changed(); } });
+    wrap.append(t); return wrap;
+  }
+  const t = el(type === 'area' ? 'textarea' : 'input', { value: obj[key] || '', oninput: () => { obj[key] = t.value; changed(); } });
+  wrap.append(t); return wrap;
+}
+function list(arr, title, blank, fields, addLabel) {
+  const box = el('div');
+  const draw = openIndex => {
+    box.replaceChildren(el('button', { type: 'button', onclick: () => { arr.unshift(blank()); changed(); draw(0); } }, addLabel));
+    arr.forEach((item, i) => {
+      const move = d => { arr.splice(i + d, 0, arr.splice(i, 1)[0]); changed(); draw(i + d); };
+      const sum = el('summary', {}, title(item));
+      const d = el('details', { open: i === openIndex }, sum, ...fields(item),
+        el('div', { className: 'row' },
+          el('button', { type: 'button', className: 'sec', disabled: i === 0, onclick: () => move(-1) }, 'Move up'),
+          el('button', { type: 'button', className: 'sec', disabled: i === arr.length - 1, onclick: () => move(1) }, 'Move down'),
+          el('button', { type: 'button', className: 'del', onclick: () => { if (confirm('Delete this item?')) { arr.splice(i, 1); changed(); draw(); } } }, 'Delete')));
+      d.addEventListener('input', () => sum.textContent = title(item));
+      box.append(d);
+    });
+  };
+  draw(); return box;
+}
+const newSong = () => ({ title: '', genre: '', mood: [], style: '', tempo: '', description: '', tags: '', art: '', audio: '', youtube: '', spotify: '', lyrics: '', notes: '', featured: false, hidden: true });
+
+async function importYouTube() {
+  say('Checking YouTube…', true);
+  try {
+    const j = await (await fetch('/api/youtube')).json();
+    if (!j.configured) return say('YouTube is not connected yet. See the README, "YouTube".');
+    const have = data.songs.map(s => s.youtube || '').join(' ');
+    const fresh = j.videos.filter(v => !have.includes(v.id));
+    fresh.forEach(v => data.songs.push({ ...newSong(), title: v.title, youtube: 'https://youtu.be/' + v.id }));
+    if (fresh.length) changed(); render();
+    say(fresh.length ? `${fresh.length} videos added at the bottom as hidden drafts. Unhide only your original songs.` : 'No new videos found.');
+  } catch { say('Could not reach YouTube.'); }
+}
+
+// Private song links. Only a fingerprint (hash) of each secret is saved, so a copy of the repository never reveals a link.
+const fingerprint = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map(b => b.toString(16).padStart(2, '0')).join('');
+const secret = () => { const a = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint8Array(28)); return [...r].map(n => a[n % a.length]).join(''); };
+const slugOf = t => t.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+const newPrivate = () => ({ title: '', slug: '', active: true, expires: '', genre: '', mood: [], style: '', tempo: '', media: '', audio: '', description: '', lyrics: '', note: '', links: [] });
+function linksBox(s) {
+  const box = el('div', { className: 'box' });
+  const draw = fresh => {
+    box.replaceChildren(el('b', {}, 'Secret links for this song'), el('small', {}, 'Make one link per person or company so you can switch each one off separately.'));
+    (s.links ||= []).forEach(l => box.append(el('div', { className: 'row' },
+      el('span', {}, `${l.label || 'Link'} · made ${l.created || ''}${l.off ? ' · OFF' : ''}${l.expires ? ' · until ' + l.expires : ''}`),
+      el('button', { type: 'button', className: 'sec', onclick: () => { l.off = !l.off; changed(); draw(); } }, l.off ? 'Turn on' : 'Turn off'),
+      el('button', { type: 'button', className: 'del', onclick: () => { if (confirm('Delete this link? Anyone using it will lose access.')) { s.links.splice(s.links.indexOf(l), 1); changed(); draw(); } } }, 'Delete'))));
+    const who = el('input', { placeholder: 'Who is it for? e.g. Sam at Sony A&R' });
+    box.append(el('label', {}, 'New link for', who), el('button', { type: 'button', onclick: async () => {
+      if (!s.title.trim()) return say('Give the song a title first.');
+      s.slug = s.slug || slugOf(s.title);
+      if (!/^[a-z0-9-]+$/.test(s.slug)) return say('The web name can only use letters, numbers and dashes.');
+      if (data.privateSongs.some(o => o !== s && o.slug === s.slug)) return say('Another private song already uses that web name.');
+      const t = secret();
+      s.links.push({ label: who.value.trim(), hash: await fingerprint(t), created: new Date().toISOString().slice(0, 10) }); changed();
+      const link = `${location.origin}/private/${s.slug}/${t}`;
+      draw(link);
+    } }, 'Make a new secret link'));
+    if (fresh) {
+      const out = el('input', { value: fresh, readOnly: true, onfocus: e => e.target.select() });
+      box.append(el('div', { className: 'box' }, el('b', {}, 'Your new link. Copy it now.'), el('small', {}, 'For safety it is shown only once. Press "Publish changes", wait 1–2 minutes, then send it.'), out,
+        el('button', { type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(fresh); say('Link copied.'); } catch { out.select(); say('Press Ctrl+C (or Cmd+C) to copy.'); } } }, 'Copy link')));
+    }
+  };
+  draw(); return box;
+}
+
+const inbox = el('div', {});
+async function loadMessages() {
+  inbox.replaceChildren(el('p', {}, 'Loading…'));
+  try {
+    const { messages } = await api('messages');
+    inbox.replaceChildren(...(messages.length ? messages.map(m => el('details', {}, el('summary', {}, `${new Date(m.at).toLocaleString('en-GB')} · ${m.name} · ${m.subject}`),
+      el('p', {}, el('b', {}, m.category + ' · '), el('a', { href: 'mailto:' + m.email }, m.email), m.company ? ' · ' + m.company : '', m.role ? ' · ' + m.role : '', m.country ? ' · ' + m.country : '', m.files ? ` · ${m.files} file(s) attached (in your email)` : ''),
+      el('p', { style: 'white-space:pre-wrap' }, m.message),
+      el('button', { type: 'button', className: 'del', onclick: async () => { if (!confirm('Delete this message from the list?')) return; await api('messages?id=' + m.id, null, 'DELETE'); loadMessages(); } }, 'Delete'))) : [el('p', {}, 'No messages yet. Every message sent through the website also lands here as a backup copy.')]));
+  } catch (e) { inbox.replaceChildren(el('p', {}, e.message)); }
+}
+const pw = l => { l.querySelector('input').type = 'password'; return l; };
+const account = () => {
+  const p = { current: '', next: '' }, g = { repo: '', branch: 'main', token: '' };
+  return [el('form', { className: 'box', onsubmit: async e => { e.preventDefault(); try { await api('password', p); say('Password changed. Please sign in again.'); login(); } catch (err) { say(err.message); } } },
+    el('b', {}, 'Change password'), pw(field(p, 'current', 'Current password')), pw(field(p, 'next', 'New password', 'text', 'At least 10 characters.')), el('button', {}, 'Change password')),
+  el('form', { className: 'box', onsubmit: async e => { e.preventDefault(); try { await api('github', g); say('Connection updated.'); } catch (err) { say(err.message); } } },
+    el('b', {}, 'Website files connection'), field(g, 'repo', 'GitHub repository', 'text', 'yourname/repository-name'), field(g, 'branch', 'Branch'), pw(field(g, 'token', 'New GitHub access token', 'text', 'Only needed if the old one expired.')), el('button', {}, 'Update connection'))];
+};
+const tabs = {
+  Songs: () => [
+    el('p', {}, 'New songs start hidden. Untick "Hide from website" when ready, then press Publish changes.'),
+    el('button', { type: 'button', className: 'sec', onclick: importYouTube }, 'Import videos from YouTube'),
+    list(data.songs, s => (s.title || 'Untitled song') + (s.hidden ? '  (hidden)' : '') + (s.featured ? '  ★ featured' : ''), newSong, s => [
+      field(s, 'title', 'Song title'), field(s, 'hidden', 'Hide from website', 'bool'), field(s, 'featured', 'Feature on the home page', 'bool'),
+      field(s, 'genre', 'Genre', 'select', '', data.genres), field(s, 'mood', 'Mood', 'multi', '', data.moods), field(s, 'style', 'Style', 'select', '', data.styles),
+      field(s, 'tempo', 'Tempo', 'text', 'For example: 92 BPM'), field(s, 'description', 'Short description', 'area'), field(s, 'tags', 'Extra tags', 'text', 'Separate with commas'),
+      field(s, 'art', 'Cover artwork', 'image'), field(s, 'audio', 'Audio file (MP3 or M4A)', 'audio'), field(s, 'youtube', 'YouTube link'), field(s, 'spotify', 'Spotify link', 'text', 'Spotify: Share → Copy link'),
+      field(s, 'lyrics', 'Lyrics (optional, public)', 'area'), field(s, 'notes', 'Songwriting notes (optional, public)', 'area')], '+ Add song')],
+  'Private links': () => [
+    el('p', {}, 'Give each song its own hidden page for A&R people, artists and producers. Only someone with the secret link can open it. It is not on Google, not in the menu and not on the Music page.'),
+    list(data.privateSongs ||= [], s => (s.title || 'New private song') + (s.active === false ? '  (switched off)' : ''), newPrivate, s => [
+      field(s, 'title', 'Song title'), field(s, 'slug', 'Web name for the link', 'text', 'Letters, numbers and dashes, e.g. melodies-in-the-moment. Leave empty to use the title. Do not change it after sending links.'),
+      field(s, 'active', 'Page is switched on', 'bool'), field(s, 'expires', 'Switch off after (optional)', 'text', 'Date as 2027-03-31'),
+      field(s, 'audio', 'Audio file (MP3 or M4A). Best for privacy.', 'audio'), field(s, 'media', 'Or a YouTube (unlisted) or Spotify link', 'text', 'Used only if there is no audio file.'),
+      field(s, 'genre', 'Genre', 'select', '', data.genres), field(s, 'mood', 'Mood', 'multi', '', data.moods), field(s, 'description', 'About this song (what it is, who it suits)', 'area'),
+      field(s, 'lyrics', 'Lyrics (optional)', 'area'), field(s, 'note', 'Personal note to the listener (optional)', 'area'), linksBox(s)], '+ Add a private song')],
+  'Home & About': () => [
+    el('div', { className: 'box' }, field(data.hero, 'greeting', 'Line above your name'), field(data.hero, 'headline', 'One line about you'), field(data.hero, 'text', 'Home supporting text', 'area'), field(data, 'tagline', 'Tagline'), field(data, 'footerBio', 'Short bio in the footer', 'area'), field(data.hero, 'image', 'Home photo on the right (tall photos work best)', 'image')),
+    el('div', { className: 'box' }, field(data.about, 'headline', 'About headline'), field(data.about, 'intro', 'Story page introduction', 'area'), field(data.about, 'preview', 'Home page preview of your story', 'area'), field(data.about, 'portrait', 'Portrait photo', 'image'), field(data.about, 'closing', 'Closing message', 'area')),
+    el('h2', {}, 'Story chapters'), list(data.about.story, s => s.heading || 'New chapter', () => ({ heading: '', text: '' }), s => [field(s, 'heading', 'Heading'), field(s, 'text', 'Text', 'area', 'Leave a blank line between paragraphs'), field(s, 'image', 'Photo beside this chapter', 'image'), field(s, 'caption', 'Photo caption')], '+ Add chapter'),
+    el('h2', {}, 'Timeline'), list(data.about.timeline, s => `${s.when} ${s.title}`.trim() || 'New step', () => ({ when: '', title: '', text: '' }), s => [field(s, 'when', 'When'), field(s, 'title', 'Title'), field(s, 'text', 'Text')], '+ Add step'),
+    el('h2', {}, 'Photo gallery'), list(data.about.photos, p => p.alt || 'Photo', () => ({ file: '', alt: '' }), p => [field(p, 'file', 'Photo', 'image'), field(p, 'alt', 'Describe the photo', 'text', 'Used by screen readers and search engines')], '+ Add photo'),
+    el('h2', {}, 'Things I try to remember'), list(data.philosophy, p => p.title || 'New idea', () => ({ title: '', text: '' }), p => [field(p, 'title', 'Title'), field(p, 'text', 'Text')], '+ Add idea')],
+  Photos: () => [el('div', { className: 'box' }, field(data.hero, 'image', 'Home photo on the right (tall works best)', 'image'), field(data.images, 'songs', 'Home tile: Music', 'image'), field(data.images, 'story', 'Home tile: Story', 'image'), field(data.images, 'news', 'Home tile: News', 'image'), field(data.images, 'about', 'Home and Story: wide photo', 'image'), field(data.images, 'collaborate', 'Collab photo', 'image'), field(data.images, 'contact', 'Beside the contact form', 'image'))],
+  Credits: () => [el('p', {}, 'Releases, cuts, co-writes or collaborations. Nothing shows on the site until you add one.'), list(data.credits ||= [], k => k.title || 'New credit', () => ({ title: '', role: '', year: '', url: '' }), k => [field(k, 'title', 'Song, project or artist'), field(k, 'role', 'What you did', 'text', 'For example: co-writer, lyrics'), field(k, 'year', 'Year'), field(k, 'url', 'Link (https://)')], '+ Add credit')],
+  'Links & contact': () => [
+    el('div', { className: 'box' }, field(data, 'email', 'Contact email', 'text', 'Form messages go here. A new address needs activating again (see README).'),
+      ...['youtube', 'spotify', 'instagram', 'tiktok', 'facebook', 'substack', 'linkedin'].map(k => field(data.socials, k, k[0].toUpperCase() + k.slice(1) + ' profile link', 'text', 'Full link starting https://. Leave empty to hide.'))),
+    el('div', { className: 'box' }, field(data.youtube, 'channel', 'YouTube channel', 'text', 'Channel link, @handle or channel ID'), field(data.youtube, 'featuredTitle', 'Music page: show only videos whose title contains', 'text', 'For example: Melodies in the moment. Other videos never appear there.'), field(data.youtube, 'padFeatured', 'Fill spare boxes with my newest other videos (leave OFF so only Melodies in the moment videos appear)', 'bool'), field(data.youtube, 'hiddenIds', 'Video IDs to keep off that grid', 'area')),
+    el('div', { className: 'box' }, field(data, 'linkedinPosts', 'LinkedIn posts to show on the News page (one per line)', 'lines', 'On LinkedIn open a post, choose ... then Embed this post, and paste the address that starts with https://www.linkedin.com/embed/')),
+    el('h2', {}, 'Spotify players on the Music page'), list(data.spotifyEmbeds, e => e.title || 'Spotify player', () => ({ title: '', url: '' }), e => [field(e, 'title', 'Name'), field(e, 'url', 'Spotify link (track, album, playlist or artist)')], '+ Add Spotify player')],
+  Categories: () => [el('div', { className: 'box' }, field(data, 'genres', 'Genres (one per line)', 'lines'), field(data, 'moods', 'Moods (one per line)', 'lines'), field(data, 'styles', 'Styles (one per line)', 'lines'))],
+  'Messages': () => { loadMessages(); return [inbox]; },
+  'Account': account,
+  'SEO & settings': () => [
+    ...Object.entries(data.seo).map(([k, v]) => el('div', { className: 'box' }, el('b', {}, k.toUpperCase() + ' page'), field(v, 'title', 'Search title'), field(v, 'description', 'Search description', 'area'))),
+    el('div', { className: 'box' }, field(data, 'siteUrl', 'Your domain', 'text', 'For example https://www.yourdomain.com. Leave empty until connected.'), field(data, 'searchConsole', 'Google Search Console verification code'), field(data, 'analyticsId', 'Google Analytics ID', 'text', 'Starts with G-'), field(data, 'turnstileSiteKey', 'Cloudflare Turnstile site key (optional)', 'text', 'Only with Resend set up. See README.'))]
+};
+
+function render() {
+  app.replaceChildren(el('nav', {}, ...Object.keys(tabs).map(t => el('button', { type: 'button', className: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, t))), ...tabs[tab]());
+}
+function login() {
+  document.querySelectorAll('header button').forEach(b => b.hidden = true);
+  const v = { id: '', password: '' };
+  app.replaceChildren(el('form', { className: 'box', onsubmit: async e => {
+    e.preventDefault(); say('Signing in…', true);
+    try { await api('login', { id: v.id, password: v.password }); await enter(); } catch (err) { say(err.message); }
+  } }, el('h1', {}, 'Sign in'),
+    (() => { const l = field(v, 'id', 'ID'); l.querySelector('input').autocomplete = 'username'; return l; })(),
+    (() => { const l = field(v, 'password', 'Password'); const i = l.querySelector('input'); i.type = 'password'; i.autocomplete = 'current-password'; return l; })(),
+    el('button', {}, 'Sign in')));
+  dirty = false; document.querySelector('#dirty').textContent = '';
+}
+// Signed in: connect GitHub once, then load the content.
+async function enter() {
+  const me = await api('me');
+  if (!me.github.connected) return connect(me);
+  try { await load(); start(); } catch (e) { say(e.message); connect(me); }
+}
+function connect(me) {
+  document.querySelectorAll('header button').forEach(b => b.hidden = b.id !== 'logout');
+  const v = { repo: me.github.repo || '', branch: me.github.branch || 'main', token: '' };
+  app.replaceChildren(el('form', { className: 'box', onsubmit: async e => {
+    e.preventDefault(); say('Connecting…', true);
+    try { await api('github', v); await load(); say('Connected.'); start(); } catch (err) { say(err.message); }
+  } }, el('h1', {}, 'Connect your website files (one time)'), el('p', {}, 'This lets the admin save changes to your website. You only do this once; after that you sign in with your ID and password from any device.'),
+    field(v, 'repo', 'GitHub repository', 'text', 'yourname/repository-name'), field(v, 'branch', 'Branch'),
+    (() => { const l = field(v, 'token', 'GitHub access token', 'text', 'See README, "Admin access". It is stored privately in your database, never in the website.'); l.querySelector('input').type = 'password'; return l; })(),
+    el('button', {}, 'Connect')));
+}
+function start() { dirty = false; say(''); document.querySelector('#dirty').textContent = ''; document.querySelectorAll('header button').forEach(b => b.hidden = false); render(); }
+document.querySelector('#publish').onclick = publish;
+document.querySelector('#logout').onclick = async () => { if (dirty && !confirm('Discard unpublished changes?')) return; try { await api('logout', {}); } catch {} dirty = false; login(); };
+(async () => { try { await enter(); } catch { login(); } })();
+</script></body></html>
